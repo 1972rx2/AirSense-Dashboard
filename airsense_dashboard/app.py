@@ -8,6 +8,7 @@ import re
 import tempfile
 import threading
 import time
+from collections import deque
 from contextlib import contextmanager
 from datetime import datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -19,6 +20,28 @@ from zoneinfo import ZoneInfo
 from edf import EDF, nightly_summary
 
 LOG = logging.getLogger("airsense")
+
+
+class DashboardLog(logging.Handler):
+    def __init__(self):
+        super().__init__(logging.WARNING)
+        self.entries = deque(maxlen=250)
+        self.setFormatter(logging.Formatter("%(levelname)s: %(message)s"))
+
+    def emit(self, record):
+        self.entries.append(self.format(record))
+
+    def snapshot(self):
+        with self.lock:
+            return list(self.entries)
+
+    def clear(self):
+        with self.lock:
+            self.entries.clear()
+
+
+DASHBOARD_LOG = DashboardLog()
+LOG.addHandler(DASHBOARD_LOG)
 ROOT = Path(os.getenv("AIRSENSE_DATA", "/data"))
 CARD = ROOT / "card"
 MANUAL = Path(os.getenv("AIRSENSE_IMPORT", "/share/airsense_import"))
@@ -437,6 +460,8 @@ class Handler(BaseHTTPRequestHandler):
         url = urlsplit(self.path)
         if url.path == "/":
             self.reply(INDEX, page=True)
+        elif url.path == "/api/logs":
+            self.reply({"entries": DASHBOARD_LOG.snapshot()})
         elif url.path == "/api/settings":
             with SETTINGS_LOCK:
                 options = share_settings()
@@ -463,11 +488,14 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         if not self.allowed():
             return
-        actions = {"/api/sync": "sync", "/api/settings": "settings", "/api/settings/test": "settings"}
+        actions = {"/api/sync": "sync", "/api/settings": "settings", "/api/settings/test": "settings", "/api/logs/clear": "logs"}
         if self.path not in actions:
             self.send_error(404)
         elif self.headers.get("X-AirSense-Action") != actions[self.path]:
             self.send_error(403)
+        elif self.path == "/api/logs/clear":
+            DASHBOARD_LOG.clear()
+            self.reply({"entries": []})
         elif self.path == "/api/sync":
             self.reply({"started": start_sync()}, code=202)
         else:
