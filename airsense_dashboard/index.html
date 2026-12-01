@@ -1,0 +1,208 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AirSense Dashboard</title>
+<style>
+:root{color-scheme:dark;--bg:#0d131d;--panel:#141e2b;--line:#2b3b50;--ink:#eef5ff;--muted:#a1b3c9;--accent:#62e1c2}
+*,*::before,*::after{box-sizing:border-box}
+body{margin:0;background:radial-gradient(ellipse at 35% 0%,#1c353d,transparent 42rem),var(--bg);color:var(--ink);font:15px/1.5 system-ui,sans-serif}
+main{max-width:1160px;margin:auto;padding:36px 24px 64px}
+header,.toolbar,.caption{display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap}
+h1{font-size:clamp(28px,5vw,46px);letter-spacing:-.055em;margin:0} h2{margin:0;font-size:16px}
+p{margin:0;color:var(--muted)} .caption{margin-bottom:14px}
+button,select{background:#172532;color:var(--ink);border:1px solid #456475;padding:9px 14px;border-radius:9px;font:inherit}
+button{cursor:pointer}button:disabled{opacity:.55;cursor:wait}button:hover:not(:disabled){border-color:var(--accent)}
+.toolbar{margin:26px 0 15px}label{display:flex;align-items:center;gap:12px;color:var(--muted)}
+#cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(175px,1fr));gap:12px;margin:14px 0}
+article,section{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:16px}
+article strong{display:block;font-size:28px;color:var(--accent);letter-spacing:-.04em}article span,small{color:var(--muted)}
+#charts{display:grid;gap:12px;margin-top:12px}canvas{display:block;width:100%;height:158px}
+#status{min-height:1.5em} .readout{min-height:1.5em;text-align:right;font-variant-numeric:tabular-nums}
+[hidden]{display:none!important}
+</style>
+<main>
+<header><div><p>ResMed AirSense 10</p><h1>Therapy dashboard</h1></div><button id="sync">Sync now</button></header>
+<div class="toolbar"><label>Therapy night <select id="night" aria-label="Therapy night"></select></label><p id="status" role="status"></p></div>
+<section id="empty" hidden><h2>No therapy data yet</h2><p>Set the reader address in the add-on configuration or copy an SD-card backup into share/airsense_import, then select Sync now.</p></section>
+<div id="cards"></div>
+<section id="trend" hidden><div class="caption"><h2>AHI � last 14 recorded nights</h2><small>Events per hour</small></div><canvas role="img" aria-label="AHI trend"></canvas><p class="readout"></p></section>
+<div id="charts"></div>
+</main>
+<script>
+const el = id => document.getElementById(id);
+const endpoint = name => location.pathname.replace(/\/?$/, '/') + 'api/' + name;
+const api = async (name, options) => {
+  const response = await fetch(endpoint(name), options);
+  if (!response.ok) throw new Error('Request failed (' + response.status + ')');
+  return response.json();
+};
+const labels = [['ahi','AHI','events/h'],['minutes','Usage',''],['leak95','95th percentile leak','L/min'],['pressure95','95th percentile pressure','cmH2O']];
+let nights = [];
+let chartRequest = 0;
+let polling = false;
+function node(tag, text, parent) {
+  const item = document.createElement(tag);
+  if (text != null) item.textContent = text;
+  if (parent) parent.append(item);
+  return item;
+}
+function clock(seconds) {
+  const minute = (720 + Math.floor(seconds / 60)) % 1440;
+  return String(Math.floor(minute/60)).padStart(2,'0') + ':' + String(minute%60).padStart(2,'0');
+}
+function section(title, unit) {
+  const block = node('section', null, el('charts'));
+  const header = node('div', null, block);
+  header.className = 'caption';
+  node('h2', title, header);
+  node('small', unit, header);
+  const canvas = node('canvas', null, block);
+  canvas.setAttribute('role','img');
+  canvas.setAttribute('aria-label',title);
+  node('p', '', block).className = 'readout';
+  return block;
+}
+function plot(block, segments, domain, tick, describe, bars = false) {
+  const canvas = block.querySelector('canvas');
+  const readout = block.querySelector('.readout');
+  const points = segments.flat();
+  const yMin = Math.min(0, points.reduce((n, p) => Math.min(n, p[1]), Infinity));
+  const yMax = Math.max(1, points.reduce((n, p) => Math.max(n, p[1]), -Infinity));
+  let width, height, x, y;
+  function draw() {
+    const scale = devicePixelRatio || 1;
+    width = canvas.clientWidth;
+    height = canvas.clientHeight;
+    if (width < 100 || !height) return;
+    canvas.width = width * scale;
+    canvas.height = height * scale;
+    const ctx = canvas.getContext('2d');
+    ctx.scale(scale, scale);
+    x = v => 44 + (v-domain[0])/(domain[1]-domain[0])*(width-57);
+    y = v => 8 + (yMax-v)/(yMax-yMin)*(height-35);
+    ctx.font = '11px system-ui';
+    for (let i=0;i<=4;i++) {
+      const v = yMin+(yMax-yMin)*i/4;
+      ctx.strokeStyle='#2b3b50';
+      ctx.beginPath();ctx.moveTo(44,y(v));ctx.lineTo(width-13,y(v));ctx.stroke();
+      ctx.fillStyle='#a1b3c9';ctx.textAlign='right';ctx.fillText(Number(v.toFixed(1)),39,y(v)+4);
+    }
+    for (let i=0;i<=4;i++) {
+      const v=domain[0]+(domain[1]-domain[0])*i/4;
+      ctx.textAlign=i===0?'left':i===4?'right':'center';
+      ctx.fillText(tick(v),x(v),height-7);
+    }
+    ctx.strokeStyle='#62e1c2';ctx.fillStyle='#62e1c2';ctx.lineWidth=1.4;
+    for (const segment of segments) {
+      ctx.beginPath();
+      segment.forEach(([t,v], i) => {
+        if (bars) ctx.fillRect(x(t)-1,y(v),3,Math.max(2,y(0)-y(v)));
+        else if (i) ctx.lineTo(x(t),y(v));
+        else ctx.moveTo(x(t),y(v));
+      });
+      if (!bars && segment.length === 1) ctx.fillRect(x(segment[0][0])-2,y(segment[0][1])-2,4,4);
+      ctx.stroke();
+    }
+  }
+  canvas.onpointermove = event => {
+    if (!x || !points.length) return;
+    const closest = points.reduce((best, p) => Math.abs(x(p[0])-event.offsetX) < Math.abs(x(best[0])-event.offsetX) ? p : best);
+    readout.textContent = describe(closest);
+  };
+  canvas.onpointerleave = () => { readout.textContent = ''; };
+  canvas.drawPlot = draw;
+  draw();
+}
+window.addEventListener('resize', () => document.querySelectorAll('canvas').forEach(canvas => canvas.drawPlot?.()));
+async function showNight() {
+  const request = ++chartRequest;
+  const day = el('night').value;
+  const row = nights.find(item => item[0] === day)?.[1] || {};
+  el('cards').replaceChildren();
+  el('charts').replaceChildren();
+  if (!day) return;
+  for (const [key,label,unit] of labels) {
+    const card = node('article', null, el('cards'));
+    node('span', label, card);
+    const value = row[key];
+    const mins = Math.round(value);
+    node('strong', value == null ? '-' : key === 'minutes'
+      ? Math.floor(mins/60) + ' h ' + mins%60 + ' min' : value, card);
+    if (unit) node('small', unit, card);
+  }
+  const pending = node('p','Loading detail charts.',el('charts'));
+  try {
+    const {series,events} = await api('charts?date=' + encodeURIComponent(day));
+    if (request !== chartRequest) return;
+    pending.remove();
+    const signals = Object.values(series).filter(item => item.segments.length);
+    const times = [...events.map(item => item[0])];
+    for (const signal of signals) for (const segment of signal.segments) {
+      times.push(segment[0][0], segment.at(-1)[0]);
+    }
+    if (!times.length) {
+      node('p','No detail recordings for this night.',el('charts'));
+      return;
+    }
+    const min = Math.min(...times);
+    const max = Math.max(min+60,...times);
+    if (events.length) {
+      plot(section('Recorded events','Point to an event for its label'),
+           [events.map(([t, name]) => [t,1,name])], [min,max], clock,
+           ([t,,name]) => clock(t) + ' � ' + name, true);
+    }
+    for (const {name,unit,segments} of signals) {
+      plot(section(name,unit), segments, [min,max], clock,
+           ([t,v]) => clock(t) + ' � ' + v + ' ' + (unit || ''));
+    }
+  } catch (error) {
+    if (request === chartRequest) pending.textContent = error.message;
+  }
+}
+async function refresh(initial = false) {
+  const result = await api('nights');
+  el('status').textContent = result.status.message;
+  el('sync').disabled = result.status.state === 'running';
+  if (el('sync').disabled) return false;
+  const active = el('night').value;
+  nights = result.nights;
+  el('night').replaceChildren();
+  for (const [date] of nights) node('option',date,el('night')).value = date;
+  if (nights.some(([date]) => date === active)) el('night').value = active;
+  el('night').disabled = !nights.length;
+  el('empty').hidden = Boolean(nights.length);
+  const recent = nights.filter(([,row]) => row.ahi != null).slice(0,14).reverse();
+  el('trend').hidden = !recent.length;
+  if (recent.length) {
+    const series = recent.map(([date,row],i) => [i,row.ahi,date]);
+    const tick = v => recent[Math.round(v)]?.[0].slice(5) || '';
+    plot(el('trend'),[series],[0,Math.max(1,series.length-1)],tick,([,v,date]) => date + ' � ' + v + ' events/h');
+  }
+  if (initial || active || nights.length) await showNight();
+  return true;
+}
+async function poll() {
+  if (polling) return;
+  polling = true;
+  try {
+    while (!(await refresh(true))) await new Promise(resolve => setTimeout(resolve,1200));
+  } catch (error) {
+    el('status').textContent = error.message;
+    el('sync').disabled = false;
+  } finally { polling = false; }
+}
+el('night').onchange = showNight;
+el('sync').onclick = async () => {
+  el('sync').disabled = true;
+  try {
+    await api('sync',{method:'POST',headers:{'X-AirSense-Action':'sync'}});
+    await poll();
+  } catch (error) {
+    el('status').textContent = error.message;
+    el('sync').disabled = false;
+  }
+};
+poll();
+</script>
+</html>
