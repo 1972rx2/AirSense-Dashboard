@@ -1,11 +1,14 @@
 import json
 import logging
 import math
+import ntpath
 import os
 from pathlib import Path
 import re
+import tempfile
 import threading
 import time
+from contextlib import contextmanager
 from datetime import datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import quote, unquote, urlsplit, parse_qs
@@ -20,6 +23,8 @@ ROOT = Path(os.getenv("AIRSENSE_DATA", "/data"))
 CARD = ROOT / "card"
 MANUAL = Path(os.getenv("AIRSENSE_IMPORT", "/share/airsense_import"))
 OPTIONS = ROOT / "options.json"
+SMB_SETTINGS = ROOT / "network-share.json"
+SETTINGS_LOCK = threading.Lock()
 CONFIG = json.loads(OPTIONS.read_text()) if OPTIONS.exists() else {}
 ZONE = ZoneInfo(CONFIG.get("timezone", "UTC"))
 LIMIT = 32 * 1024 * 1024
@@ -92,6 +97,82 @@ def local_files():
         match = DETAIL.fullmatch(path.name)
         if match and path.is_file():
             yield path, CARD / "DATALOG" / match[1] / path.name.upper().replace(".EDF", ".edf")
+
+
+def share_settings():
+    return json.loads(SMB_SETTINGS.read_text(encoding="utf-8")) if SMB_SETTINGS.exists() else {}
+
+
+def share_options(payload):
+    if not isinstance(payload, dict):
+        raise ValueError("Invalid settings.")
+    fields = ("server", "share", "username", "password")
+    if any(not isinstance(payload.get(key, ""), str) for key in fields):
+        raise ValueError("Settings must be text.")
+    options = {key: payload.get(key, "").strip() for key in fields[:-1]}
+    options["password"] = payload.get("password", "")
+    if not any(options.values()):
+        return {}
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9.-]{0,252}", options["server"]):
+        raise ValueError("Enter the Unraid hostname or IPv4 address without a URL or port.")
+    if not re.fullmatch(r"[^\\/:*?\"<>|\x00-\x1f]{1,80}", options["share"]) or options["share"] in (".", ".."):
+        raise ValueError("Enter the SMB share name without a folder path.")
+    if not options["username"] or not options["password"]:
+        raise ValueError("Enter the SMB username and password.")
+    return options
+
+
+@contextmanager
+def open_share(options):
+    import smbclient
+    cache = {}
+    server = options["server"]
+    try:
+        smbclient.register_session(server, username=options["username"],
+                                   password=options["password"], connection_timeout=8,
+                                   connection_cache=cache, auth_protocol="ntlm")
+        yield smbclient, "\\\\" + server + "\\" + options["share"], {
+            "connection_cache": cache, "connection_timeout": 8, "auth_protocol": "ntlm",
+            "username": options["username"], "password": options["password"]}
+    finally:
+        smbclient.reset_connection_cache(connection_cache=cache, fail_on_error=False)
+
+
+def share_contents(client, root, connection):
+    entries = {entry.name.lower(): entry for entry in client.scandir(root, **connection)}
+    summary_file = entries.get("str.edf")
+    datalog = entries.get("datalog")
+    return (
+        ntpath.join(root, summary_file.name) if summary_file and summary_file.is_file() else None,
+        ntpath.join(root, datalog.name) if datalog and datalog.is_dir() else None,
+    )
+
+
+def read_share_file(client, source, connection):
+    with client.open_file(source, mode="rb", **connection) as stream:
+        data = stream.read(LIMIT + 1)
+    if len(data) > LIMIT:
+        raise ValueError("File exceeds transfer limit.")
+    return data
+
+
+def share_files(client, root, connection, earliest, latest):
+    summary_file, datalog = share_contents(client, root, connection)
+    if summary_file:
+        yield summary_file, CARD / "STR.edf"
+    if not datalog:
+        return
+    directories = [datalog]
+    directories.extend(ntpath.join(datalog, entry.name)
+                       for entry in client.scandir(datalog, **connection)
+                       if DATE_DIR.fullmatch(entry.name) and earliest <= entry.name <= latest
+                       and entry.is_dir())
+    for directory in directories:
+        for entry in client.scandir(directory, **connection):
+            match = DETAIL.fullmatch(entry.name)
+            if match and earliest <= match[1] <= latest and entry.is_file():
+                destination = CARD / "DATALOG" / match[1] / entry.name.upper().replace(".EDF", ".edf")
+                yield ntpath.join(directory, entry.name), destination
 
 
 def reader_files(base, earliest, latest):
@@ -188,12 +269,21 @@ def sync():
 
         transfer(local_files(), lambda path: path.read_bytes() if path.stat().st_size <= LIMIT
                  else b"")
+        earliest = (today - timedelta(days=CONFIG.get("history_days", 14))).strftime("%Y%m%d")
+        latest = today.strftime("%Y%m%d")
+        try:
+            if options := share_settings():
+                with open_share(options) as (client, root, connection):
+                    transfer(share_files(client, root, connection, earliest, latest),
+                             lambda path: read_share_file(client, path, connection))
+        except Exception as exc:
+            LOG.warning("SMB import failed (%s)", type(exc).__name__)
+            errors += 1
         if base := CONFIG.get("webdav_url"):
-            earliest = (today - timedelta(days=CONFIG.get("history_days", 14))).strftime("%Y%m%d")
-            transfer(reader_files(base, earliest, today.strftime("%Y%m%d")), fetch)
+            transfer(reader_files(base, earliest, latest), fetch)
         message = f"Read {imported} file(s)."
         if errors:
-            message += f" {errors} read error(s). Check reader address, card access and file completeness."
+            message += f" {errors} read error(s). Check your import source and file permissions."
         if not imported and not errors:
             message += " Configure WebDAV or copy SD files into share/airsense_import."
         try:
@@ -306,6 +396,11 @@ class Handler(BaseHTTPRequestHandler):
         url = urlsplit(self.path)
         if url.path == "/":
             self.reply(INDEX, page=True)
+        elif url.path == "/api/settings":
+            with SETTINGS_LOCK:
+                options = share_settings()
+            self.reply({key: options.get(key, "") for key in ("server", "share", "username")}
+                       | {"has_password": bool(options.get("password"))})
         elif url.path == "/api/nights":
             rows = summary()
             for day, _ in detail_dates():
@@ -327,12 +422,68 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         if not self.allowed():
             return
-        if self.path != "/api/sync":
+        actions = {"/api/sync": "sync", "/api/settings": "settings", "/api/settings/test": "settings"}
+        if self.path not in actions:
             self.send_error(404)
-        elif self.headers.get("X-AirSense-Action") != "sync":
+        elif self.headers.get("X-AirSense-Action") != actions[self.path]:
             self.send_error(403)
-        else:
+        elif self.path == "/api/sync":
             self.reply({"started": start_sync()}, code=202)
+        else:
+            self.network_settings()
+
+    def network_settings(self):
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+            if not 0 < length <= 8192:
+                raise ValueError("Invalid settings request.")
+            payload = json.loads(self.rfile.read(length))
+            if not isinstance(payload, dict):
+                raise ValueError("Invalid settings request.")
+            with SETTINGS_LOCK:
+                saved = share_settings()
+                if not payload.get("password") and all(
+                        payload.get(key) == saved.get(key) for key in ("server", "share", "username")):
+                    payload["password"] = saved.get("password", "")
+                options = share_options(payload)
+                if self.path == "/api/settings":
+                    if not options:
+                        SMB_SETTINGS.unlink(missing_ok=True)
+                        self.reply({"message": "Network share cleared."})
+                        return
+                    fd, name = tempfile.mkstemp(prefix="network-share-", suffix=".tmp", dir=ROOT)
+                    staging = Path(name)
+                    try:
+                        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+                            json.dump(options, stream)
+                        staging.replace(SMB_SETTINGS)
+                    finally:
+                        staging.unlink(missing_ok=True)
+                    self.reply({"message": "Network share saved. Choose Sync now to import."})
+                    return
+            if not options:
+                raise ValueError("Enter your network share settings first.")
+        except ValueError as exc:
+            self.reply({"message": str(exc)}, code=400)
+            return
+        except OSError:
+            self.reply({"message": "Could not save settings in the app data directory."}, code=500)
+            return
+        try:
+            with open_share(options) as (client, root, connection):
+                summary_file, datalog = share_contents(client, root, connection)
+                if summary_file:
+                    with client.open_file(summary_file, mode="rb", **connection) as stream:
+                        summary_file = bool(stream.read(256))
+                if datalog:
+                    list(client.scandir(datalog, **connection))
+                if summary_file and datalog:
+                    self.reply({"message": "Connected. STR.edf is readable and DATALOG can be listed."})
+                else:
+                    self.reply({"message": "Connected, but couldn't find readable STR.edf and DATALOG in the share root."}, code=422)
+        except Exception as exc:
+            LOG.warning("SMB connection test failed (%s)", type(exc).__name__)
+            self.reply({"message": "SMB test failed. Check the server, share, credentials and read permissions."}, code=502)
 
 
 if __name__ == "__main__":
