@@ -263,7 +263,17 @@ def sync():
         today = datetime.now(ZONE).date()
         errors = imported = 0
 
-        def transfer(entries, get):
+        def read_error(source_name, operation, exc):
+            nonlocal errors
+            errors += 1
+            reason = type(exc).__name__
+            if isinstance(exc, OSError) and isinstance(exc.errno, int):
+                reason += f" (errno {exc.errno})"
+            elif isinstance(exc, ValueError) and str(exc) == "File exceeds transfer limit.":
+                reason = str(exc)
+            LOG.warning("%s: %s failed: %s", source_name, operation, reason)
+
+        def transfer(source_name, entries, get):
             nonlocal errors, imported
             try:
                 for source, destination in entries:
@@ -272,32 +282,49 @@ def sync():
                         cutoff = (today - timedelta(days=2)).strftime("%Y%m%d")
                         if destination.parent.name < cutoff and isinstance(source, str):
                             continue
+                    name = destination.relative_to(CARD).as_posix()
                     try:
-                        save_edf(destination, get(source))
+                        data = get(source)
+                    except Exception as exc:
+                        read_error(source_name, f"reading {name}", exc)
+                        continue
+                    try:
+                        save_edf(destination, data)
                         imported += 1
-                    except (OSError, ValueError):
+                    except ValueError as exc:
                         errors += 1
-            except (OSError, ValueError, ElementTree.ParseError) as exc:
-                LOG.warning("Could not list source (%s)", type(exc).__name__)
-                errors += 1
+                        reason = str(exc) if str(exc) in (
+                            "Incomplete EDF recording", "Invalid EDF header",
+                            "Invalid EDF signal layout",
+                        ) else "Malformed EDF header or signal metadata"
+                        LOG.warning("%s: invalid EDF %s: %s", source_name, name, reason)
+                    except OSError as exc:
+                        read_error(source_name, f"writing local copy of {name}", exc)
+            except Exception as exc:
+                read_error(source_name, "listing files", exc)
 
-        transfer(local_files(), lambda path: path.read_bytes() if path.stat().st_size <= LIMIT
-                 else b"")
+        def read_local(path):
+            with path.open("rb") as stream:
+                data = stream.read(LIMIT + 1)
+            if len(data) > LIMIT:
+                raise ValueError("File exceeds transfer limit.")
+            return data
+
+        transfer("Local share", local_files(), read_local)
         earliest = (today - timedelta(days=CONFIG.get("history_days", 14))).strftime("%Y%m%d")
         latest = today.strftime("%Y%m%d")
         try:
             if options := share_settings():
                 with open_share(options) as (client, root, connection):
-                    transfer(share_files(client, root, connection, earliest, latest),
+                    transfer("SMB", share_files(client, root, connection, earliest, latest),
                              lambda path: read_share_file(client, path, connection))
         except Exception as exc:
-            LOG.warning("SMB import failed (%s)", type(exc).__name__)
-            errors += 1
+            read_error("SMB", "opening or closing connection", exc)
         if base := CONFIG.get("webdav_url"):
-            transfer(reader_files(base, earliest, latest), fetch)
+            transfer("WebDAV", reader_files(base, earliest, latest), fetch)
         message = f"Read {imported} file(s)."
         if errors:
-            message += f" {errors} read error(s). Check your import source and file permissions."
+            message += f" {errors} read error(s). See the AirSense Dashboard add-on log for details."
         if not imported and not errors:
             message += " Configure WebDAV or copy SD files into share/airsense_import."
         try:
