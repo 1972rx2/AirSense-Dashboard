@@ -103,7 +103,7 @@ def share_settings():
     return json.loads(SMB_SETTINGS.read_text(encoding="utf-8")) if SMB_SETTINGS.exists() else {}
 
 
-def share_options(payload):
+def share_options(payload, saved=None):
     if not isinstance(payload, dict):
         raise ValueError("Invalid settings.")
     fields = ("server", "share", "username", "password")
@@ -113,10 +113,24 @@ def share_options(payload):
     options["password"] = payload.get("password", "")
     if not any(options.values()):
         return {}
+    path = options["share"].replace("/", "\\")
+    if path.startswith("\\\\"):
+        host, _, path = path[2:].partition("\\")
+        if not host or (options["server"] and options["server"].lower() != host.lower()):
+            raise ValueError("For a full SMB path, leave Server blank or enter the same host.")
+        options["server"] = host
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9.-]{0,252}", options["server"]):
         raise ValueError("Enter the Unraid hostname or IPv4 address without a URL or port.")
-    if not re.fullmatch(r"[^\\/:*?\"<>|\x00-\x1f]{1,80}", options["share"]) or options["share"] in (".", ".."):
-        raise ValueError("Enter the SMB share name without a folder path.")
+    parts = path.rstrip("\\").split("\\")
+    if len(path) > 1024 or any(
+            not re.fullmatch(r"[^\\:*?\"<>|\x00-\x1f]{1,255}", part)
+            or part.rstrip(" .") != part or part in (".", "..") for part in parts):
+        raise ValueError("Enter a share path such as backups/CPAP or \\\\unraid\\backups\\CPAP.")
+    options["share"] = "\\".join(parts)
+    if (saved and not options["password"]
+            and options["server"].lower() == saved.get("server", "").lower()
+            and options["username"] == saved.get("username")):
+        options["password"] = saved.get("password", "")
     if not options["username"] or not options["password"]:
         raise ValueError("Enter the SMB username and password.")
     return options
@@ -441,11 +455,7 @@ class Handler(BaseHTTPRequestHandler):
             if not isinstance(payload, dict):
                 raise ValueError("Invalid settings request.")
             with SETTINGS_LOCK:
-                saved = share_settings()
-                if not payload.get("password") and all(
-                        payload.get(key) == saved.get(key) for key in ("server", "share", "username")):
-                    payload["password"] = saved.get("password", "")
-                options = share_options(payload)
+                options = share_options(payload, share_settings())
                 if self.path == "/api/settings":
                     if not options:
                         SMB_SETTINGS.unlink(missing_ok=True)
