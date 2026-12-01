@@ -1,5 +1,5 @@
 name: AirSense Dashboard
-version: "0.2.0"
+version: "0.2.1"
 slug: airsense_dashboard
 description: Local AirSense 10 therapy charts and nightly MQTT sensors
 arch: [amd64, aarch64]
