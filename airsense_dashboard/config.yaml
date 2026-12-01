@@ -1,0 +1,30 @@
+name: AirSense Dashboard
+version: "0.1.0"
+slug: airsense_dashboard
+description: Local AirSense 10 therapy charts and nightly MQTT sensors
+arch: [amd64, aarch64]
+ingress: true
+ingress_port: 8099
+panel_icon: mdi:weather-night
+init: false
+map:
+  - type: share
+    read_only: true
+options:
+  webdav_url: ""
+  sync_time: "10:00"
+  timezone: Australia/Melbourne
+  history_days: 14
+  mqtt_host: ""
+  mqtt_port: 1883
+  mqtt_username: ""
+  mqtt_password: ""
+schema:
+  webdav_url: str
+  sync_time: match(^([01][0-9]|2[0-3]):[0-5][0-9]$)
+  timezone: str
+  history_days: int(1,90)
+  mqtt_host: str
+  mqtt_port: port
+  mqtt_username: str
+  mqtt_password: password
