@@ -16,6 +16,10 @@ In Home Assistant OS, go to **Settings → Apps → Install app → ⋮ → Repo
 
 Copy `STR.edf` and the entire `DATALOG` folder from an AirSense 10 SD-card backup into `/share/airsense_import/` on Home Assistant. Select **Sync now** after the files finish copying. The cards show any available machine-reported values. The trend shows up to 14 recorded nights. Point at a graph for a sample value or event label. Waveform charts show a downsampled overview. Readings are for reviewing your recordings.
 
+## Import from an Unraid SMB share
+
+Open the gear icon in AirSense Dashboard and enter the Unraid hostname or IPv4 address, the SMB share name and credentials. Use an SMB account with read access. Copy `STR.edf` and the `DATALOG` folder into the share root. Select **Test connection** to verify that the summary can be opened and the folder can be listed, then **Save** and **Sync now**. The dashboard connects directly over SMB, so this method needs no Home Assistant network-storage mount. The password stays in the app's local data and is never returned to the dashboard. The WebDAV and mounted-share import methods are also available.
+
 ## FYSETC Wi-Fi reader
 
 The connection expects FYSETC firmware that provides WebDAV directory listings and file downloads. Connect the reader to your local Wi-Fi using the instructions for its exact board and firmware. A direct example for the configuration field `webdav_url` is `http://192.168.1.60/` (replace this address with the reader's actual address, port and path). The reader must expose the SD card root. Test the reader with a spare card away from the AirSense first, then verify that the AirSense can still write its normal files and that the reader stays reachable when therapy is stopped. Board variants, power and shared SD access can affect compatibility.
