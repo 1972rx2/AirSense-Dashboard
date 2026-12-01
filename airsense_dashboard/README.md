@@ -18,7 +18,7 @@ Copy `STR.edf` and the entire `DATALOG` folder from an AirSense 10 SD-card backu
 
 ## Import from an Unraid SMB share
 
-Open the gear icon in AirSense Dashboard and enter the Unraid hostname or IPv4 address, the SMB share name and credentials. Use an SMB account with read access. Copy `STR.edf` and the `DATALOG` folder into the share root. Select **Test connection** to verify that the summary can be opened and the folder can be listed, then **Save** and **Sync now**. The dashboard connects directly over SMB, so this method needs no Home Assistant network-storage mount. The password stays in the app's local data and is never returned to the dashboard. The WebDAV and mounted-share import methods are also available.
+Open the gear icon in AirSense Dashboard and enter the Unraid hostname or IPv4 address, an SMB path such as `backups/CPAP`, and your credentials. You can also leave Server blank and enter a full path such as `\\unraid\backups\CPAP`. A share name by itself still selects the root. Use an SMB account with read access. Copy `STR.edf` and the `DATALOG` folder directly into the selected folder. Select **Test connection** to verify that the summary can be opened and the folder can be listed, then **Save** and **Sync now**. Saved settings persist across restarts and are reused for manual and scheduled syncs. The dashboard connects directly over SMB, so this method needs no Home Assistant network-storage mount. The password stays in the app's local data and is never returned to the dashboard. The WebDAV and mounted-share import methods are also available.
 
 ## FYSETC Wi-Fi reader
 
