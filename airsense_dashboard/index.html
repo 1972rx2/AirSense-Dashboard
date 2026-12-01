@@ -21,7 +21,10 @@ article strong{display:block;font-size:28px;color:var(--accent);letter-spacing:-
 #status{min-height:1.5em} .readout{min-height:1.5em;text-align:right;font-variant-numeric:tabular-nums}
 [hidden]{display:none!important}
 .actions{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
-.gear{font-size:20px;line-height:1.2}
+.gear{display:inline-grid;place-items:center}
+#activity{margin-top:14px;border-top:1px solid var(--line);padding-top:12px}
+#activity summary{cursor:pointer}
+#activity-log{max-height:180px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;font:12px/1.5 monospace}
 dialog{width:min(480px,calc(100% - 32px));background:var(--panel);color:var(--ink);border:1px solid var(--line);border-radius:14px;padding:22px}
 dialog::backdrop{background:#040b15cc}
 form{display:grid;gap:12px}
@@ -29,7 +32,7 @@ form label{display:grid;gap:4px}
 input{width:100%;background:#0d131d;color:var(--ink);border:1px solid #456475;padding:9px 12px;border-radius:8px;font:inherit}
 </style>
 <main>
-<header><div><p>ResMed AirSense 10</p><h1>Therapy dashboard</h1></div><div class="actions"><button id="sync">Sync now</button><button id="settings" class="gear" aria-label="Settings" title="Settings">?</button></div></header>
+<header><div><p>ResMed AirSense 10</p><h1>Therapy dashboard</h1></div><div class="actions"><button id="sync">Sync now</button><button id="settings" class="gear" aria-label="Settings" title="Settings"><svg width="22" height="22" viewBox="0 0 24 24" aria-hidden="true" fill="currentColor"><path d="M19.43 12.98c.04-.32.07-.65.07-.98s-.03-.66-.08-.98l2.11-1.65a.5.5 0 0 0 .12-.64l-2-3.46a.5.5 0 0 0-.61-.22l-2.49 1a7.31 7.31 0 0 0-1.69-.98l-.38-2.65A.49.49 0 0 0 14 2h-4a.49.49 0 0 0-.49.42l-.38 2.65c-.61.25-1.17.58-1.69.98l-2.49-1a.49.49 0 0 0-.61.22l-2 3.46a.49.49 0 0 0 .12.64l2.11 1.65a6.64 6.64 0 0 0 0 1.96l-2.11 1.65a.49.49 0 0 0-.12.64l2 3.46c.12.22.38.31.61.22l2.49-1c.52.4 1.08.73 1.69.98l.38 2.65c.04.24.24.42.49.42h4c.25 0 .45-.18.49-.42l.38-2.65c.61-.25 1.17-.58 1.69-.98l2.49 1c.23.09.49 0 .61-.22l2-3.46a.49.49 0 0 0-.12-.64l-2.11-1.65ZM12 15.5a3.5 3.5 0 1 1 0-7 3.5 3.5 0 0 1 0 7Z"/></svg></button></div></header>
 <div class="toolbar"><label>Therapy night <select id="night" aria-label="Therapy night"></select></label><p id="status" role="status"></p></div>
 <section id="empty" hidden><h2>No therapy data yet</h2><p>Set the reader address in the add-on configuration or copy an SD-card backup into share/airsense_import, then select Sync now.</p></section>
 <div id="cards"></div>
@@ -46,6 +49,11 @@ input{width:100%;background:#0d131d;color:var(--ink);border:1px solid #456475;pa
 <div class="actions"><button id="test-share" type="button">Test connection</button><button id="save-share" type="submit">Save</button><button id="remove-share" type="button" hidden>Remove share</button></div>
 <p id="settings-status" role="status"></p>
 </form>
+<details id="activity">
+<summary>Dashboard logs</summary>
+<pre id="activity-log" role="status"></pre>
+<button id="clear-logs" type="button">Clear logs</button>
+</details>
 </dialog>
 </main>
 <script>
@@ -223,10 +231,28 @@ function settingsBusy(busy) {
   for (const button of shareForm.querySelectorAll('button')) button.disabled = busy;
   for (const name of shareFields) shareForm.elements.namedItem(name).disabled = busy;
 }
+async function dashboardLogs(clear = false) {
+  const button = el('clear-logs');
+  const log = el('activity-log');
+  button.disabled = true;
+  try {
+    const result = await api(clear ? 'logs/clear' : 'logs', clear ? {
+      method: 'POST', headers: {'X-AirSense-Action':'logs'}
+    } : undefined);
+    log.textContent = result.entries.join('\n') || (clear ? 'Dashboard logs cleared.' : 'No dashboard warnings.');
+  } catch (error) {
+    log.textContent = error.message;
+  } finally { button.disabled = false; }
+}
+el('activity').addEventListener('toggle', () => {
+  if (el('activity').open) dashboardLogs();
+});
+el('clear-logs').onclick = () => dashboardLogs(true);
 el('settings').onclick = async () => {
   shareForm.reset();
   passwordField.placeholder = '';
   el('remove-share').hidden = true;
+  el('activity').open = false;
   el('network').showModal();
   settingsStatus.textContent = 'Loading settings.';
   settingsBusy(true);
