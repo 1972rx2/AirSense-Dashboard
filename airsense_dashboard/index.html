@@ -38,9 +38,9 @@ input{width:100%;background:#0d131d;color:var(--ink);border:1px solid #456475;pa
 <dialog id="network" aria-labelledby="network-title">
 <form id="share-form" autocomplete="off">
 <div class="caption"><h2 id="network-title">Network share</h2><button id="close-settings" type="button">Close</button></div>
-<p>Point to the SMB share containing STR.edf and the DATALOG folder.</p>
+<p>Use a share and folder path, or enter a full SMB path and leave Server blank. The folder should contain STR.edf and DATALOG.</p>
 <label>Server<input name="server" placeholder="192.168.1.20" maxlength="253"></label>
-<label>Share name<input name="share" placeholder="airsense" maxlength="80"></label>
+<label>SMB path<input name="share" placeholder="backups/CPAP or \\unraid\backups\CPAP" maxlength="1280"></label>
 <label>SMB username<input name="username" maxlength="120"></label>
 <label>SMB password<input name="password" type="password" autocomplete="new-password" maxlength="512"></label>
 <div class="actions"><button id="test-share" type="button">Test connection</button><button id="save-share" type="submit">Save</button><button id="remove-share" type="button" hidden>Remove share</button></div>
@@ -245,8 +245,8 @@ el('close-settings').onclick = () => el('network').close();
 async function sendSettings(mode) {
   const payload = mode === 'remove' ? {} : Object.fromEntries(shareFields.map(
     name => [name,shareForm.elements.namedItem(name).value]));
-  if (mode !== 'remove' && !payload.server.trim()) {
-    settingsStatus.textContent = 'Enter your SMB server address.';
+  if (mode !== 'remove' && !payload.share.trim()) {
+    settingsStatus.textContent = 'Enter your SMB path.';
     return;
   }
   settingsStatus.textContent = mode === 'test' ? 'Checking SMB access.' : 'Saving.';
