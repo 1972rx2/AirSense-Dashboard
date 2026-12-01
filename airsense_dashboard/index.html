@@ -20,21 +20,43 @@ article strong{display:block;font-size:28px;color:var(--accent);letter-spacing:-
 #charts{display:grid;gap:12px;margin-top:12px}canvas{display:block;width:100%;height:158px}
 #status{min-height:1.5em} .readout{min-height:1.5em;text-align:right;font-variant-numeric:tabular-nums}
 [hidden]{display:none!important}
+.actions{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.gear{font-size:20px;line-height:1.2}
+dialog{width:min(480px,calc(100% - 32px));background:var(--panel);color:var(--ink);border:1px solid var(--line);border-radius:14px;padding:22px}
+dialog::backdrop{background:#040b15cc}
+form{display:grid;gap:12px}
+form label{display:grid;gap:4px}
+input{width:100%;background:#0d131d;color:var(--ink);border:1px solid #456475;padding:9px 12px;border-radius:8px;font:inherit}
 </style>
 <main>
-<header><div><p>ResMed AirSense 10</p><h1>Therapy dashboard</h1></div><button id="sync">Sync now</button></header>
+<header><div><p>ResMed AirSense 10</p><h1>Therapy dashboard</h1></div><div class="actions"><button id="sync">Sync now</button><button id="settings" class="gear" aria-label="Settings" title="Settings">?</button></div></header>
 <div class="toolbar"><label>Therapy night <select id="night" aria-label="Therapy night"></select></label><p id="status" role="status"></p></div>
 <section id="empty" hidden><h2>No therapy data yet</h2><p>Set the reader address in the add-on configuration or copy an SD-card backup into share/airsense_import, then select Sync now.</p></section>
 <div id="cards"></div>
 <section id="trend" hidden><div class="caption"><h2>AHI � last 14 recorded nights</h2><small>Events per hour</small></div><canvas role="img" aria-label="AHI trend"></canvas><p class="readout"></p></section>
 <div id="charts"></div>
+<dialog id="network" aria-labelledby="network-title">
+<form id="share-form" autocomplete="off">
+<div class="caption"><h2 id="network-title">Network share</h2><button id="close-settings" type="button">Close</button></div>
+<p>Point to the SMB share containing STR.edf and the DATALOG folder.</p>
+<label>Server<input name="server" placeholder="192.168.1.20" maxlength="253"></label>
+<label>Share name<input name="share" placeholder="airsense" maxlength="80"></label>
+<label>SMB username<input name="username" maxlength="120"></label>
+<label>SMB password<input name="password" type="password" autocomplete="new-password" maxlength="512"></label>
+<div class="actions"><button id="test-share" type="button">Test connection</button><button id="save-share" type="submit">Save</button><button id="remove-share" type="button" hidden>Remove share</button></div>
+<p id="settings-status" role="status"></p>
+</form>
+</dialog>
 </main>
 <script>
 const el = id => document.getElementById(id);
 const endpoint = name => location.pathname.replace(/\/?$/, '/') + 'api/' + name;
 const api = async (name, options) => {
   const response = await fetch(endpoint(name), options);
-  if (!response.ok) throw new Error('Request failed (' + response.status + ')');
+  if (!response.ok) {
+    const problem = await response.json().catch(() => ({}));
+    throw new Error(problem.message || 'Request failed (' + response.status + ')');
+  }
   return response.json();
 };
 const labels = [['ahi','AHI','events/h'],['minutes','Usage',''],['leak95','95th percentile leak','L/min'],['pressure95','95th percentile pressure','cmH2O']];
@@ -193,6 +215,61 @@ async function poll() {
   } finally { polling = false; }
 }
 el('night').onchange = showNight;
+const shareForm = el('share-form');
+const shareFields = ['server','share','username','password'];
+const passwordField = shareForm.elements.namedItem('password');
+const settingsStatus = el('settings-status');
+function settingsBusy(busy) {
+  for (const button of shareForm.querySelectorAll('button')) button.disabled = busy;
+  for (const name of shareFields) shareForm.elements.namedItem(name).disabled = busy;
+}
+el('settings').onclick = async () => {
+  shareForm.reset();
+  passwordField.placeholder = '';
+  el('remove-share').hidden = true;
+  el('network').showModal();
+  settingsStatus.textContent = 'Loading settings.';
+  settingsBusy(true);
+  try {
+    const settings = await api('settings');
+    for (const name of shareFields.slice(0,3)) shareForm.elements.namedItem(name).value = settings[name];
+    passwordField.placeholder = settings.has_password ? 'Saved password' : '';
+    el('remove-share').hidden = !settings.server;
+    settingsStatus.textContent = '';
+  } catch (error) {
+    settingsStatus.textContent = error.message;
+  } finally { settingsBusy(false); }
+};
+el('network').addEventListener('close', () => { passwordField.value = ''; });
+el('close-settings').onclick = () => el('network').close();
+async function sendSettings(mode) {
+  const payload = mode === 'remove' ? {} : Object.fromEntries(shareFields.map(
+    name => [name,shareForm.elements.namedItem(name).value]));
+  if (mode !== 'remove' && !payload.server.trim()) {
+    settingsStatus.textContent = 'Enter your SMB server address.';
+    return;
+  }
+  settingsStatus.textContent = mode === 'test' ? 'Checking SMB access.' : 'Saving.';
+  settingsBusy(true);
+  try {
+    const result = await api(mode === 'test' ? 'settings/test' : 'settings', {
+      method: 'POST', headers: {'X-AirSense-Action':'settings','Content-Type':'application/json'},
+      body: JSON.stringify(payload)
+    });
+    settingsStatus.textContent = result.message;
+    if (mode === 'remove') shareForm.reset();
+    if (mode !== 'test') {
+      passwordField.value = '';
+      passwordField.placeholder = mode === 'save' ? 'Saved password' : '';
+      el('remove-share').hidden = mode === 'remove';
+    }
+  } catch (error) {
+    settingsStatus.textContent = error.message;
+  } finally { settingsBusy(false); }
+}
+el('test-share').onclick = () => sendSettings('test');
+el('remove-share').onclick = () => sendSettings('remove');
+shareForm.onsubmit = event => { event.preventDefault(); sendSettings('save'); };
 el('sync').onclick = async () => {
   el('sync').disabled = true;
   try {
