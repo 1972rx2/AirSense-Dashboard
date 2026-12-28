@@ -23,8 +23,11 @@ class EDF:
                            for i in range(count)])
             cursor += count * width
         self.labels = [label.decode("ascii", "replace") for label in fields[0]]
-        if self.seconds == 0 and any(label != "EDF Annotations" for label in self.labels):
-            raise ValueError("Invalid EDF header")
+        if self.seconds == 0:
+            # ResMed event files may carry a checksum channel beside their annotations.
+            labels = set(self.labels)
+            if "EDF Annotations" not in labels or not labels <= {"EDF Annotations", "Crc16"}:
+                raise ValueError("Invalid EDF header")
         self.units = [unit.decode("ascii", "replace") for unit in fields[2]]
         self.limits = list(zip(*[[float(item) for item in field] for field in fields[3:7]]))
         self.samples = [int(item) for item in fields[8]]
