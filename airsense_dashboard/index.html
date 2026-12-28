@@ -47,6 +47,7 @@ input{width:100%;background:#0d131d;color:var(--ink);border:1px solid #456475;pa
 <label>SMB username<input name="username" maxlength="120"></label>
 <label>SMB password<input name="password" type="password" autocomplete="new-password" maxlength="512"></label>
 <div class="actions"><button id="test-share" type="button">Test connection</button><button id="save-share" type="submit">Save</button><button id="remove-share" type="button" hidden>Remove share</button></div>
+<p id="saved-share"></p>
 <p id="settings-status" role="status"></p>
 </form>
 <details id="activity">
@@ -248,19 +249,40 @@ el('activity').addEventListener('toggle', () => {
   if (el('activity').open) dashboardLogs();
 });
 el('clear-logs').onclick = () => dashboardLogs(true);
+let savedShare = null;
+function shareDraft() {
+  return Object.fromEntries(shareFields.map(name => [name, shareForm.elements.namedItem(name).value]));
+}
+function hasShareChanges(draft) {
+  return Boolean(draft.password || shareFields.slice(0,3).some(name => draft[name] !== (savedShare?.[name] || '')));
+}
+function showShareStatus() {
+  const saved = Boolean(savedShare?.server && savedShare?.share);
+  el('saved-share').textContent = (saved ? 'Saved SMB connection: ' + savedShare.server + ' / ' + savedShare.share
+    : 'No SMB connection saved.') + (hasShareChanges(shareDraft()) ? ' Unsaved changes.' : '');
+  el('test-share').textContent = saved && !hasShareChanges(shareDraft()) ? 'Test saved connection' : 'Test connection';
+  el('remove-share').hidden = !saved;
+}
+function loadShareFields(settings) {
+  savedShare = settings;
+  for (const name of shareFields.slice(0,3)) shareForm.elements.namedItem(name).value = settings[name];
+  passwordField.value = '';
+  passwordField.placeholder = settings.has_password ? 'Saved password' : '';
+  showShareStatus();
+}
+shareForm.addEventListener('input', showShareStatus);
 el('settings').onclick = async () => {
   shareForm.reset();
+  savedShare = null;
   passwordField.placeholder = '';
   el('remove-share').hidden = true;
+  el('saved-share').textContent = '';
   el('activity').open = false;
   el('network').showModal();
   settingsStatus.textContent = 'Loading settings.';
   settingsBusy(true);
   try {
-    const settings = await api('settings');
-    for (const name of shareFields.slice(0,3)) shareForm.elements.namedItem(name).value = settings[name];
-    passwordField.placeholder = settings.has_password ? 'Saved password' : '';
-    el('remove-share').hidden = !settings.server;
+    loadShareFields(await api('settings'));
     settingsStatus.textContent = '';
   } catch (error) {
     settingsStatus.textContent = error.message;
@@ -269,9 +291,10 @@ el('settings').onclick = async () => {
 el('network').addEventListener('close', () => { passwordField.value = ''; });
 el('close-settings').onclick = () => el('network').close();
 async function sendSettings(mode) {
-  const payload = mode === 'remove' ? {} : Object.fromEntries(shareFields.map(
-    name => [name,shareForm.elements.namedItem(name).value]));
-  if (mode !== 'remove' && !payload.share.trim()) {
+  const draft = shareDraft();
+  const testSaved = mode === 'test' && savedShare?.server && !hasShareChanges(draft);
+  const payload = mode === 'remove' || testSaved ? {} : draft;
+  if (mode !== 'remove' && !testSaved && !draft.share.trim()) {
     settingsStatus.textContent = 'Enter your SMB path.';
     return;
   }
@@ -282,13 +305,8 @@ async function sendSettings(mode) {
       method: 'POST', headers: {'X-AirSense-Action':'settings','Content-Type':'application/json'},
       body: JSON.stringify(payload)
     });
-    settingsStatus.textContent = result.message;
-    if (mode === 'remove') shareForm.reset();
-    if (mode !== 'test') {
-      passwordField.value = '';
-      passwordField.placeholder = mode === 'save' ? 'Saved password' : '';
-      el('remove-share').hidden = mode === 'remove';
-    }
+    settingsStatus.textContent = result.message + (mode === 'test' && !testSaved ? ' Select Save to keep these settings.' : '');
+    if (result.settings) loadShareFields(result.settings);
   } catch (error) {
     settingsStatus.textContent = error.message;
   } finally { settingsBusy(false); }
