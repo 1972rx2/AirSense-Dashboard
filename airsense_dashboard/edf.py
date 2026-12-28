@@ -14,7 +14,7 @@ class EDF:
         count = int(data[252:256])
         self.offset = int(data[184:192])
         if not (0 < count <= 256 and self.offset == 256 * (count + 1)
-                and math.isfinite(self.seconds) and self.seconds > 0):
+                and math.isfinite(self.seconds) and self.seconds >= 0):
             raise ValueError("Invalid EDF header")
         fields = []
         cursor = 256
@@ -23,6 +23,8 @@ class EDF:
                            for i in range(count)])
             cursor += count * width
         self.labels = [label.decode("ascii", "replace") for label in fields[0]]
+        if self.seconds == 0 and any(label != "EDF Annotations" for label in self.labels):
+            raise ValueError("Invalid EDF header")
         self.units = [unit.decode("ascii", "replace") for unit in fields[2]]
         self.limits = list(zip(*[[float(item) for item in field] for field in fields[3:7]]))
         self.samples = [int(item) for item in fields[8]]
