@@ -126,6 +126,12 @@ def share_settings():
     return json.loads(SMB_SETTINGS.read_text(encoding="utf-8")) if SMB_SETTINGS.exists() else {}
 
 
+def public_share_settings(options):
+    return {key: options.get(key, "") for key in ("server", "share", "username")} | {
+        "has_password": bool(options.get("password")),
+    }
+
+
 def share_options(payload, saved=None):
     if not isinstance(payload, dict):
         raise ValueError("Invalid settings.")
@@ -465,8 +471,7 @@ class Handler(BaseHTTPRequestHandler):
         elif url.path == "/api/settings":
             with SETTINGS_LOCK:
                 options = share_settings()
-            self.reply({key: options.get(key, "") for key in ("server", "share", "username")}
-                       | {"has_password": bool(options.get("password"))})
+            self.reply(public_share_settings(options))
         elif url.path == "/api/nights":
             rows = summary()
             for day, _ in detail_dates():
@@ -510,11 +515,13 @@ class Handler(BaseHTTPRequestHandler):
             if not isinstance(payload, dict):
                 raise ValueError("Invalid settings request.")
             with SETTINGS_LOCK:
-                options = share_options(payload, share_settings())
+                saved = share_settings()
+                use_saved = self.path == "/api/settings/test" and not payload
+                options = saved if use_saved else share_options(payload, saved)
                 if self.path == "/api/settings":
                     if not options:
                         SMB_SETTINGS.unlink(missing_ok=True)
-                        self.reply({"message": "Network share cleared."})
+                        self.reply({"message": "Network share cleared.", "settings": public_share_settings({})})
                         return
                     fd, name = tempfile.mkstemp(prefix="network-share-", suffix=".tmp", dir=ROOT)
                     staging = Path(name)
@@ -524,7 +531,8 @@ class Handler(BaseHTTPRequestHandler):
                         staging.replace(SMB_SETTINGS)
                     finally:
                         staging.unlink(missing_ok=True)
-                    self.reply({"message": "Network share saved. Choose Sync now to import."})
+                    self.reply({"message": "Network share saved. Choose Sync now to import.",
+                                "settings": public_share_settings(options)})
                     return
             if not options:
                 raise ValueError("Enter your network share settings first.")
